@@ -72,8 +72,7 @@ trails_valid <- trails %>%
   filter(
     !is.na(average_rating),
     average_rating >= 1,
-    average_rating <= 5
-  )
+    average_rating <= 5)
 
 # count usable trails in each park
 park_counts <- trails_valid %>%
@@ -130,8 +129,7 @@ I left out `difficulty_rating` because it overlapped with `trail length` and `el
 model <- lm(
   average_rating ~ park_name + length_miles + elevation_gain_ft +
     route_type * has_views + has_waterfall + has_wildlife,
-  data = trails_model
-)
+  data = trails_model)
 
 # check model fit and number of observations
 summary(model)$r.squared
@@ -161,8 +159,7 @@ p_int
 ### Does the effect of views change by route?
 
 ```{r}
-# adjusted mean ratings for trails with/without views
-# separated by route type
+# separate by route type
 int_emm <- emmeans(model, ~ has_views | route_type)
 
 # pairwise comparisons within each route type
@@ -172,7 +169,12 @@ summary(views_comparisons)
 
 ```{r}
 # plot adjusted mean ratings by route type
-plot(int_emm)
+plot(int_emm) +
+  labs(
+    title = "Views Matter Differently Across Trail Types",
+    x = "View status",
+    y = "Adjusted mean rating") +
+  theme_minimal()
 ```
 
 ### Loop or out and back?
@@ -253,7 +255,13 @@ park_emm %>%
 
 ```{r}
 # plot adjusted mean ratings by park
-plot(park_emmeans)
+plot(park_emmeans) +
+  labs(
+    title = "Adjusted Trail Ratings Across National Parks",
+    x = "Adjusted mean rating",
+    y = "National Park") +
+    theme_minimal(base_size = 8) +
+    theme(axis.text.y = element_text(size = 5))
 ```
 
 Channel Islands National Park **ranked first**, with an adjusted mean rating of 4.62. Haleakala followed closely at 4.61, with Canyonlands at 4.60.
@@ -276,8 +284,7 @@ ggplot(model_diagnostics, aes(.fitted, .resid)) +
   labs(
     title = "Residuals vs. Fitted Values",
     x = "Fitted values",
-    y = "Residuals"
-  ) +
+    y = "Residuals") +
   theme_minimal()
 ```
 
@@ -288,8 +295,7 @@ ggplot(model_diagnostics, aes(x = .std.resid)) +
   labs(
     title = "Distribution of Model Residuals",
     x = "Standardized Residuals",
-    y = "Density"
-  ) +
+    y = "Density") +
   theme_minimal()
 ```
 
