@@ -1,0 +1,304 @@
+---
+title: "Mapping the Wild"
+subtitle: "What makes a National Park trail rate five stars?"
+author: "Camila Rios"
+date: "December 9, 2026"
+format:
+  html:
+    embed-resources: true
+    code-fold: false
+    toc: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+# load packages
+library(tidyverse)
+library(jsonlite)
+library(car)
+library(emmeans)
+```
+
+## 1. The Hook
+
+Every hiker has that one trail they can't stop recommending. But what actually makes a trail great? Is it the view at the summit, a waterfall along the way, or something about the route itself?
+
+I wanted to find out, so I analyzed more than 3,000 trails across the National Parks. The results suggest that natural features matter, but their value isn't always the same. Waterfalls and wildlife are associated with higher ratings, while the effect of views depends on how a trail is designed. Views are associated with the largest increase in adjusted ratings on out-and-back trails, where they are associated with an increase of approximately 0.19 stars.
+
+Route structure also matters. Loops received slightly higher adjusted ratings than out-and-back trails, although the difference was relatively small. And when it comes to national parks, Channel Islands National Park came out on top after accounting for differences in trail characteristics.
+
+But the differences between parks were surprisingly close. So what actually separates a memorable hike from an ordinary one? Let's look at what the data tells us.
+
+## Cleaning the Data
+
+The raw data records trail distances in meters, but since most American hikers are more familiar with miles and feet, I converted the measurements first.
+
+```{r}
+# import original database
+trails_raw <- fromJSON("all_trails.json")
+
+# convert measurements
+trails <- trails_raw %>%
+  mutate(
+    length_miles = length_meters / 1609.34, # 1 mile = 1,609.34 meters
+    elevation_gain_ft = elevation_gain_meters / 0.3048, # 1 ft = 0.3048 meters
+
+    # convert categorical variable into factor
+    route_type = factor(route_type),
+
+    # give trail features readable labels
+    has_views = factor(has_views, levels = c(FALSE, TRUE),
+                       labels = c("No views", "Views")),
+    has_waterfall = factor(has_waterfall, levels = c(FALSE, TRUE),
+                           labels = c("No waterfall", "Waterfall")),
+    has_wildlife = factor(has_wildlife, levels = c(FALSE, TRUE),
+                          labels = c("No wildlife", "Wildlife"))
+  )
+
+# check cleaned dataset
+glimpse(trails)
+```
+
+Some trails have a rating of 0 and no reviews. Since the rating scale goes from 1 to 5, I excluded these trails from the analysis.
+
+Some parks also have very few trails in the dataset. Including a park with just one or two trails could make its average misleading. To keep the comparison more consistent, I only include parks with at least 10 trails.
+
+```{r}
+# remove trails without valid ratings
+trails_valid <- trails %>%
+  filter(
+    !is.na(average_rating),
+    average_rating >= 1,
+    average_rating <= 5
+  )
+
+# count usable trails in each park
+park_counts <- trails_valid %>%
+  count(park_name) %>%
+  arrange(desc(n))
+
+# keep parks with at least 10 rated trails
+keep_parks <- park_counts %>%
+  filter(n >= 10) %>%
+  pull(park_name)
+
+# final modeling dataset
+trails_model <- trails_valid %>%
+  filter(park_name %in% keep_parks) %>%
+  mutate(park_name = factor(park_name))
+
+# check observations and parks retained
+c(before = nrow(trails),
+  after = nrow(trails_model),
+  parks_kept = length(levels(trails_model$park_name)))
+
+# check missing values in model variables
+colSums(is.na(trails_model[c(
+  "average_rating", "park_name", "length_miles",
+  "elevation_gain_ft", "route_type", "has_views",
+  "has_waterfall", "has_wildlife"
+)]))
+```
+
+```{r}
+# distribution of trail ratings
+ggplot(trails_model, aes(average_rating)) +
+    geom_histogram(binwidth = 0.25, fill = "#2a6f4f", color = "white") +
+    labs(title = "Most trails rate high",
+        x = "Average rating", y = "Number of trails") +
+    theme_minimal()
+```
+
+## 2. Specifying the Model
+
+I modeled `average_rating` using the following predictors:
+
+- **park_name:** Parks differed in scenery and crowds, so this was the main variable I used to compare them.
+- **length_miles** and **elevation_gain_ft:** Longer and steeper trails attracted different types of hikers. I included both to account for these differences when comparing parks.
+- **route_type:** Loops, out-and-back, and point-to-point trails offered different hiking experiences.
+- **has_views:** Views were included as one of the main features hikers might value.
+- **route_type * has_views:** I included this interaction to test whether the effect of views depended on the type of trail. For example, views might matter more on an out-and-back trail than on a loop.
+- **has_waterfall and has_wildlife:** These variables captured two other features that could influence trail ratings.
+
+I left out `difficulty_rating` because it overlapped with `trail length` and `elevation gain`. I also excluded `number_of_reviews` because it reflected a trail's popularity instead of its actual features.
+
+```{r}
+# multiple linear regression model to explain ratings
+model <- lm(
+  average_rating ~ park_name + length_miles + elevation_gain_ft +
+    route_type * has_views + has_waterfall + has_wildlife,
+  data = trails_model
+)
+
+# check model fit and number of observations
+summary(model)$r.squared
+summary(model)$adj.r.squared
+nrow(trails_model)
+```
+
+## 3. Decoding the Model
+
+### Does the interaction belong?
+
+I used Type II sums of squares for the analysis and set the significance level at α = 0.05.
+
+```{r}
+# type II ANOVA
+car::Anova(model, type = "II")
+```
+
+```{r}
+# extract p-value
+p_int <- Anova(model, type = "II")["route_type:has_views", "Pr(>F)"]
+p_int
+```
+
+**Interpretation:** The interaction was statistically significant, with a p-value of 0.014 (< 0.05). This meant that the effect of views varied depending on the route type. In other words, views did not have the same effect on every type of trail, so I kept the interaction in the model.
+
+### Does the effect of views change by route?
+
+```{r}
+# adjusted mean ratings for trails with/without views
+# separated by route type
+int_emm <- emmeans(model, ~ has_views | route_type)
+
+# pairwise comparisons within each route type
+views_comparisons <- pairs(int_emm, adjust = "tukey")
+summary(views_comparisons)
+```
+
+```{r}
+# plot adjusted mean ratings by route type
+plot(int_emm)
+```
+
+### Loop or out and back?
+
+I used estimated marginal means to compare the adjusted ratings across route types. I used a Tukey adjustment with α = 0.05 to account for multiple pairwise comparisons.
+
+```{r}
+# adjusted mean ratings by route type
+route_emm <- emmeans(model, ~ route_type)
+
+# display adjusted mean ratings
+summary(route_emm)
+
+# all pairwise comparisons with tukey adjustment
+route_comparisons <- pairs(route_emm, adjust = "tukey")
+
+summary(route_comparisons)
+```
+
+**Interpretation:** Loops received approximately 0.08 stars higher adjusted ratings than out-and-back trails (Tukey-adjusted p = 0.035). Although the difference was small, it was statistically significant. This comparison averages across view categories, so it represents the overall difference between route types rather than the difference for trails with a particular view status.
+
+Point-to-point trails had the highest adjusted mean rating at 4.54. However, there were fewer of these trails in the dataset, so this estimate should be interpreted with some caution.
+
+### What are waterfalls, wildlife, and views worth?
+
+I used estimated marginal means to compare adjusted ratings for trails with and without waterfalls and wildlife. For views, I compared ratings separately by route type because the interaction showed that their effects differed.
+
+```{r}
+# waterfall effect
+waterfall_emm <- emmeans(model, ~ has_waterfall)
+summary(pairs(waterfall_emm))
+
+# wildlife effect
+wildlife_emm <- emmeans(model, ~ has_wildlife)
+summary(pairs(wildlife_emm))
+
+# view effect by route type
+views_emm <- emmeans(model, ~ has_views | route_type)
+summary(pairs(views_emm, adjust = "tukey"))
+```
+
+**Interpretation:** Trails with waterfalls received approximately 0.10 higher adjusted ratings than trails without waterfalls (p < 0.001). Trails with wildlife also received higher adjusted ratings, by approximately 0.05 stars (p = 0.021). Both differences were statistically significant at α = 0.05.
+
+The effect of views depended on route type. Views were associated with approximately 0.19 higher adjusted ratings on out-and-back trails (p < 0.001). On loops, views were associated with an increase of approximately 0.10 stars (p = 0.035). This result was statistically significant at α = 0.05, although the evidence was less strong than for out-and-back trails. For point-to-point trails, views were not significantly associated with ratings (p = 0.152).
+
+## 4. Adjusted Park Leaderboard
+
+Raw averages don't account for differences in trail characteristics. I used estimated marginal means to compare parks while adjusting for trail length and elevation gain and averaging over route type and natural features. This provides a fairer comparison than simply ranking parks by their raw average ratings.
+
+```{r}
+# comparison between parks
+park_emmeans <- emmeans(model, ~ park_name)
+
+park_emm <- park_emmeans %>%
+  as.data.frame() %>%
+  arrange(desc(emmean))
+
+park_comparisons <- pairs(park_emmeans, adjust = "tukey")
+
+# save as data frame
+park_comparisons_df <- as.data.frame(park_comparisons)
+
+# pull only the comparisons for this study
+park_comparisons_df %>%
+  filter(contrast %in% c(
+    "Channel Islands National Park - Haleakala National Park",
+    "Channel Islands National Park - Canyonlands National Park",
+    "Canyonlands National Park - Channel Islands National Park",
+    "Channel Islands National Park - Everglades National Park"
+  )) %>%
+  select(contrast, estimate, p.value)
+
+# show top 10 parks
+park_emm %>%
+  select(park_name, emmean, lower.CL, upper.CL) %>%
+  head(10)
+```
+
+```{r}
+# plot adjusted mean ratings by park
+plot(park_emmeans)
+```
+
+Channel Islands National Park **ranked first**, with an adjusted mean rating of 4.62. Haleakala followed closely at 4.61, with Canyonlands at 4.60.
+
+However, the differences between these parks were very small. Channel Islands had 20 trails in the dataset, compared with 14 for Haleakala and 70 for Canyonlands. The smaller number of trails in the first two parks is also reflected in the uncertainty around their estimates, as shown by their confidence intervals.
+
+Although Channel Islands ranked first numerically, this does not necessarily mean it had a statistically higher rating than the other parks. The Tukey-adjusted pairwise comparisons provide the formal test of those differences.
+
+
+## 5. Auditing the Machinery
+
+```{r}
+# check linearity & equal variance
+model_diagnostics <- broom::augment(model)
+
+# residuals vs fitted values
+ggplot(model_diagnostics, aes(.fitted, .resid)) +
+  geom_point() +
+  geom_hline(yintercept = 0) +
+  labs(
+    title = "Residuals vs. Fitted Values",
+    x = "Fitted values",
+    y = "Residuals"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+# normality - distribution of model residuals
+ggplot(model_diagnostics, aes(x = .std.resid)) +
+  geom_density() +
+  labs(
+    title = "Distribution of Model Residuals",
+    x = "Standardized Residuals",
+    y = "Density"
+  ) +
+  theme_minimal()
+```
+
+## Model Assumptions
+
+The Residuals vs. Fitted plot suggested that the **linearity** assumption was reasonably satisfied. However, the spread of residuals was not completely constant across fitted values, suggesting possible **unequal variance**.
+
+The residual density plot suggested some departures from a normal, symmetric distribution, indicating that the residuals may not be perfectly **normally distributed**. These patterns suggest that some regression assumptions may not be fully satisfied.
+
+**Independence** was also questionable. Trails within the same park share similar surroundings and may have similar characteristics that are not fully captured by the model. It is also possible that some hikers reviewed multiple trails. Since the model treated each trail as an independent observation, these patterns could affect the confidence intervals and significance tests.
+
+Overall, these limitations mean the results should be interpreted with some caution, particularly findings with p-values closer to 0.05, such as the interaction between route type and views (p = 0.014) and the comparison between loops and out-and-back trails (p = 0.035). The model explained about 14% of the variation in ratings, which suggests that trail features alone cannot explain why hikers rate certain trails more highly than others.
